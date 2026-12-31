@@ -1,5 +1,6 @@
 ### Unreleased
 
+- fix: a recipient its backend refuses at delivery leaves the cache, so the next message is refused at RCPT
 - fix: compatible with both Haraka < 3.2 and >= 3.2 Address objects (`address()` became a string property)
 - fix: an exception in the rcpt hook defers the recipient instead of crashing Haraka
 - fix: routes are kept in a Map, so domains like `constructor` no longer resolve through Object.prototype

@@ -28,6 +28,7 @@ exports.register = function () {
 
     plugin.register_hook('rcpt', 'rcpt')
     plugin.register_hook('get_mx', 'get_mx')
+    plugin.register_hook('bounce', 'bounce')
 }
 
 exports.load_config = function () {
@@ -175,6 +176,11 @@ exports.add_redis_cache_entry = async function (address, result, ttl) {
         this.logerror(`Error adding cache entry: ${err}`)
         return false
     }
+}
+
+exports.remove_redis_cache_entry = async function (address) {
+    if (!(await this.redis_available())) return
+    await this.db.del(`${cache_key_prefix}:${address}`)
 }
 
 // Resolves { code, msg, cacheable }. Only the backend's answer to RCPT is a
@@ -357,6 +363,23 @@ exports.check_rcpt = async function (next, connection, params) {
         txn.results.add(plugin, { pass: 'mx.accept' })
         txn.notes.set('queue.wants', 'outbound') // We want to use outbound
         next(smtp_result.code, smtp_result.msg)
+    }
+}
+
+// A recipient accepted from the cache may be gone from its backend since: the
+// refusal then comes at delivery. Forget it, so that the next message is
+// refused at RCPT instead of being accepted and bounced.
+exports.bounce = async function (next, hmail, error) {
+    next() // the bounce goes on, whatever happens to the cache
+
+    for (const rcpt of error?.bounced_rcpt ?? []) {
+        try {
+            const [address, domain] = this.get_rcpt_address(rcpt)
+            if (!domain || !/^5/.test(rcpt.dsn_smtp_code) || !(await this.check_domains_list(domain))) continue
+            await this.remove_redis_cache_entry(address)
+        } catch (err) {
+            this.logerror(`Error removing cache entry: ${err}`)
+        }
     }
 }
 

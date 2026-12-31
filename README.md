@@ -93,6 +93,8 @@ The value of the redis key contains the result code (numeric value of either `OK
 Additionally, the keys are given a time to live in seconds, configurable in `[cache]` section of main config file.
 Redis will then automatically expire keys that are older than their TTL in order to maintain fresh clean cache.
 
+An entry is also removed when the target MX refuses its recipient at delivery (a 5xx to `RCPT TO`), for instance an address deleted since it was cached: the next message is checked again, and refused at `RCPT` instead of being accepted and bounced.
+
 You can of course list and delete entries from the cache manually, if you need to. Below an example with `redis-cli`
 
 ```sh
