@@ -252,6 +252,89 @@ describe('rcpt', () => {
     })
 })
 
+describe('bounce', () => {
+    const deleted = []
+
+    beforeEach(() => {
+        plugin.load_config()
+        plugin.load_domains()
+        deleted.length = 0
+        plugin.redis_ping = async () => true
+        plugin.db = { del: async (key) => deleted.push(key) }
+    })
+
+    const refused = (address, code = '550') => Object.assign(new NewAddress(address), { dsn_smtp_code: code })
+
+    // the hook answers at once, then the entries go
+    const bounce = async (error) => {
+        const codes = []
+        await plugin.bounce((...args) => codes.push(args), { todo: { uuid: 'test' } }, error)
+        assert.deepEqual(codes, [[]], 'next() called once, without a code: the bounce goes on')
+    }
+
+    it('is registered', () => {
+        const hooks = []
+        plugin.register_hook = (hook, method) => hooks.push([hook, method])
+        plugin.haraka_require = () => ({})
+        plugin.register()
+        assert.ok(hooks.some(([hook, method]) => hook === 'bounce' && typeof plugin[method] === 'function'))
+    })
+
+    it('forgets a recipient its backend refuses at delivery', async () => {
+        const error = Object.assign(new Error('Some recipients failed'), {
+            bounced_rcpt: [refused('<Gone@CoolDomain.com>')],
+        })
+        await bounce(error)
+        assert.deepEqual(deleted, ['probe::gone@cooldomain.com'])
+    })
+
+    it('forgets the key the cache entry was written with', async () => {
+        const written = []
+        plugin.db.multi = () => ({
+            hSet(key) {
+                written.push(key)
+                return this
+            },
+            expire() {
+                return this
+            },
+            exec: async () => [],
+        })
+        await plugin.add_redis_cache_entry('gone@cooldomain.com', { code: OK, msg: 'ok' }, 60)
+        await bounce({ bounced_rcpt: [refused('<gone@cooldomain.com>')] })
+        assert.deepEqual(deleted, written)
+    })
+
+    it('leaves a temporary refusal and the domains it does not route', async () => {
+        await bounce({
+            bounced_rcpt: [refused('<a@cooldomain.com>', '452'), refused('<b@example.net>'), refused('<postmaster>')],
+        })
+        assert.deepEqual(deleted, [])
+    })
+
+    it('leaves the cache when the bounce is not about recipients', async () => {
+        for (const error of [new Error('No MX'), undefined, { bounced_rcpt: undefined }]) await bounce(error)
+        assert.deepEqual(deleted, [])
+    })
+
+    it('never holds a bounce up when redis is off, down or failing', async () => {
+        const error = { bounced_rcpt: [refused('<gone@cooldomain.com>')] }
+        plugin.logerror = () => {}
+        plugin.db.del = async () => {
+            throw new Error('connection lost')
+        }
+        await bounce(error)
+        plugin.redis_ping = async () => {
+            throw new Error('down')
+        }
+        await bounce(error)
+        plugin.cfg.cache.enabled = false
+        await bounce(error)
+        plugin.db = undefined
+        await bounce(error)
+    })
+})
+
 describe('get_mx', () => {
     beforeEach(() => {
         plugin.load_config()
